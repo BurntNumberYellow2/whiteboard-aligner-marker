@@ -4,7 +4,6 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>BroomTracker — Master Whiteboard</title>
-  <!-- PeerJS, QRCode, and js-aruco2 dictionary (for exact on-screen virtual marker rendering) -->
   <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
   <style>
@@ -35,7 +34,6 @@
       height: 100vh;
       display: block;
     }
-    /* Floating Corner Calibration Targets (Shown during Step 3 aiming) */
     .cal-target {
       position: fixed;
       width: 52px;
@@ -58,7 +56,6 @@
     #targetTL { top: 0; left: 0; }
     #targetBR { top: 100vh; left: 100vw; }
 
-    /* Top-center quick action bar */
     #topBar {
       position: fixed;
       top: 14px;
@@ -74,7 +71,6 @@
       backdrop-filter: blur(8px);
     }
 
-    /* Collapsible Calibration & Debug Drawer */
     #drawer {
       position: fixed;
       top: 60px;
@@ -195,16 +191,13 @@
   <div id="targetTL" class="cal-target"></div>
   <div id="targetBR" class="cal-target"></div>
 
-  <!-- Top Quick-Access Toolbar -->
   <div id="topBar">
     <button id="toggleMarkersBtn">Show Calibration Markers on Screen (M)</button>
     <button id="toggleSimBtn">Demo / Simulation Mode</button>
     <button id="drawerToggle">⚙ Setup & Debug (C)</button>
   </div>
 
-  <!-- Collapsible Calibration & Debug Drawer -->
   <aside id="drawer">
-    <!-- Connection & QR -->
     <div class="section">
       <h2>1. Wireless Sensor Nodes</h2>
       <div class="host-box">
@@ -228,7 +221,6 @@
       </div>
     </div>
 
-    <!-- Step 1: On-Screen Virtual Markers & Stereo Camera Extrinsics -->
     <div class="section">
       <h2>2. Step 1 — On-Screen Markers & Stereo Alignment</h2>
       <p class="hint">Press <b>M</b> to show markers <b>10</b> (TL), <b>11</b> (TR), <b>12</b> (BR), <b>13</b> (BL) with white quiet zones. Enter your physical display width so <code>SCREEN_MARKER_SIZE_MM</code> matches your screen:</p>
@@ -245,7 +237,6 @@
       <div id="stereoStatus" class="hint">Status: Uncalibrated</div>
     </div>
 
-    <!-- Step 3: Broom Centerline Calibration -->
     <div class="section">
       <h2>3. Step 3 — Broom Centerline Aim</h2>
       <p class="hint">Point each broom tip at the glowing screen corner targets and capture:</p>
@@ -264,7 +255,6 @@
       <div id="b2CalStatus" class="mono">Local Dir: [0.000, -1.000, 0.000]</div>
     </div>
 
-    <!-- One-Euro Filter & Whiteboard Controls -->
     <div class="section">
       <h2>4. One-Euro Filter & Canvas</h2>
       <label>
@@ -287,20 +277,17 @@
     /*************************************************************************
      * CONFIGURATION & CONSTANTS
      *************************************************************************/
-    const BROOM_MARKER_SIZE_MM = 40;   // Physical side length of broom collar markers (IDs 1-8)
-    const SCREEN_MARKER_SIZE_MM = 120; // Default physical side length of on-screen corner markers (IDs 10-13)
-    const DICTIONARY_NAME = 'ARUCO_MIP_36h12';
+    const BROOM_MARKER_SIZE_MM = 40;
+    const SCREEN_MARKER_SIZE_MM = 120;
     const STORAGE_KEY = 'broomtracker_calibration_v2';
 
-    // Marker ID mappings
-    const SCREEN_CORNER_IDS = [10, 11, 12, 13]; // TL, TR, BR, BL
-    const BROOM1_IDS = [1, 2, 3, 4]; // 0°, 90°, 180°, 270° around handle axis
-    const BROOM2_IDS = [5, 6, 7, 8]; // 0°, 90°, 180°, 270° around handle axis
-    const COLLAR_RADIUS_MM = 22;     // Distance from broom centerline to marker face (mm)
+    const SCREEN_CORNER_IDS = [10, 11, 12, 13];
+    const BROOM1_IDS = [1, 2, 3, 4];
+    const BROOM2_IDS = [5, 6, 7, 8];
+    const COLLAR_RADIUS_MM = 22;
 
-    // Virtual on-screen marker layout constants (in pixels)
-    const QUIET_ZONE_PX = 36;        // Generous white quiet-zone padding around each black marker
-    const SCREEN_MARGIN_PX = 24;     // Margin from canvas edge to outer edge of white quiet zone
+    const QUIET_ZONE_PX = 36;
+    const SCREEN_MARGIN_PX = 24;
 
     /*************************************************************************
      * SELF-CONTAINED 3D VECTOR & 4x4 MATRIX MATH LIBRARY
@@ -475,9 +462,9 @@
 
     function getMarkerBitGrid(id) {
       if (markerBitGrids[id]) return markerBitGrids[id];
-      const hexCode = ARUCO_MIP_36H12_CODES[id];
+      const hexCode = ARUCO_MIP_36H12_CODES[id] || '0x2d6b1b4a9';
       const innerSize = 6;
-      const totalSize = 8; // 6x6 data + 1-cell black border
+      const totalSize = 8;
 
       const cleanHex = hexCode.replace(/^0x/i, '').padStart(9, '0');
       const bits = [];
@@ -489,24 +476,11 @@
       }
       const dataBits = bits.slice(bits.length - 36);
 
-      // Build 8x8 grid (0 = black border/cell, 1 = white cell)
       const grid = Array.from({ length: totalSize }, () => Array(totalSize).fill(0));
       let idx = 0;
       for (let r = 0; r < innerSize; r++) {
         for (let c = 0; c < innerSize; c++) {
           grid[r + 1][c + 1] = dataBits[idx++];
-        }
-      }
-      markerBitGrids[id] = grid;
-      return grid;
-    }
-      const paddedBits = bits.slice(bits.length - tau);
-
-      const grid = Array.from({ length: totalSize }, () => Array(totalSize).fill(0));
-      let idx = 0;
-      for (let r = 0; r < innerSize; r++) {
-        for (let c = 0; c < innerSize; c++) {
-          grid[r + 1][c + 1] = paddedBits[idx++];
         }
       }
       markerBitGrids[id] = grid;
@@ -892,7 +866,6 @@
      *************************************************************************/
     const latestPackets = { 1: null, 2: null };
 
-    // 1. Generate deterministic, readable room ID immediately on load (e.g., BROOM-7K4M)
     function generateRoomId() {
       const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
       let suffix = '';
@@ -912,7 +885,6 @@
       signalingStatusEl.className = `sig-status ${stateClass}`.trim();
     }
 
-    // Derive full phone.html launch URL dynamically from current location
     function buildPhoneLaunchUrl() {
       const geom = getOnScreenMarkerGeometry();
       const baseUrl = window.location.href.split('#')[0].split('?')[0];
@@ -925,8 +897,6 @@
       return url.toString();
     }
 
-    // 2. Render 110x110 QR Code immediately without waiting for PeerJS open,
-    // with automatic fallback to qrserver.com API <img> if QRCode CDN fails
     function renderQRCode() {
       const qrContainer = document.getElementById('qrcode');
       const launchUrl = buildPhoneLaunchUrl();
@@ -952,7 +922,6 @@
             colorLight: '#ffffff',
             correctLevel: QRCode.CorrectLevel ? QRCode.CorrectLevel.M : 0
           });
-          // Verify qrcodejs actually injected an img/canvas element
           setTimeout(() => {
             if (!qrContainer.querySelector('img, canvas')) {
               renderFallbackImg();
@@ -967,13 +936,11 @@
       }
     }
 
-    // 3. PeerJS Initialization with explicit roomId, 5-second timeout fallback & error diagnostics
     let activePeer = null;
     let signalingTimeoutTimer = null;
     let serverAttemptIndex = 0;
 
     const SIGNALING_PROFILES = [
-      // Attempt 0: Default PeerJS Cloud (0.peerjs.com)
       {
         label: '0.peerjs.com (default cloud)',
         options: {
@@ -981,7 +948,6 @@
           config: { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] }
         }
       },
-      // Attempt 1: Explicit 0.peerjs.com port 443 secure WebSocket
       {
         label: '0.peerjs.com:443 (explicit WSS)',
         options: {
@@ -1019,7 +985,6 @@
       const peer = new Peer(roomId, profile.options);
       activePeer = peer;
 
-      // 5-second watchdog: if PeerJS cloud hangs without firing 'open' or 'error', retry/fallback
       signalingTimeoutTimer = setTimeout(() => {
         if (!opened && activePeer === peer) {
           setSignalingStatus(`Signaling timeout (5s) on ${profile.label} — retrying fallback...`, 'err');
@@ -1367,7 +1332,7 @@
       updateCalibrationUI();
     });
 
-    // Boot immediately: size canvas, load saved calibration, render QR code, connect PeerJS
+    // Boot
     resizeCanvases();
     loadCalibration();
     renderQRCode();
