@@ -75,7 +75,7 @@
       font-size: 0.95rem;
       width: 100%;
     }
-    input[type="text"] { text-transform: uppercase; }
+    input[type="text"] { text-transform: uppercase; font-family: monospace; font-weight: 700; }
     .row { display: flex; gap: 10px; }
     .row > * { flex: 1; }
     button {
@@ -129,6 +129,11 @@
     .slider-group { display: none; flex-direction: column; gap: 10px; }
     .slider-group.visible { display: flex; }
     input[type="range"] { width: 100%; accent-color: var(--accent); }
+    .diag-line {
+      font-size: 0.75rem;
+      color: var(--muted);
+      font-family: monospace;
+    }
   </style>
 </head>
 <body>
@@ -140,8 +145,8 @@
   <div class="card">
     <div class="row">
       <label>
-        Host Peer ID
-        <input id="hostIdInput" type="text" placeholder="e.g. WIZARD" maxlength="16" />
+        Room / Host Peer ID
+        <input id="hostIdInput" type="text" placeholder="e.g. BROOM-7K4M" maxlength="20" />
       </label>
       <label>
         Phone Role
@@ -165,6 +170,7 @@
       <button id="startBtn">Start Tracking</button>
       <button id="togglePreviewBtn" class="secondary">Hide Preview</button>
     </div>
+    <div id="diagText" class="diag-line">Ready to connect.</div>
   </div>
 
   <div class="telemetry">
@@ -189,7 +195,6 @@
     <canvas id="overlayCanvas"></canvas>
   </div>
 
-  <!-- Hidden processing video & offscreen capture canvas -->
   <video id="video" playsinline muted></video>
   <canvas id="procCanvas" style="display:none;"></canvas>
 
@@ -202,15 +207,29 @@
     const DICTIONARY_NAME = 'ARUCO_MIP_36h12';
     const SCREEN_CORNER_IDS = new Set([10, 11, 12, 13]);
 
-    // Read ?host=XXXXXX and optional ?screenMarkerMm=120 from URL if launched via QR code
+    const hostIdInput = document.getElementById('hostIdInput');
+    const startBtn = document.getElementById('startBtn');
+    const diagText = document.getElementById('diagText');
+
+    // Auto-fill Room ID from ?room=BROOM-XXXX (or legacy ?host=) when opened via QR code
     const urlParams = new URLSearchParams(window.location.search);
-    if (urlParams.get('host')) {
-      document.getElementById('hostIdInput').value = urlParams.get('host').toUpperCase();
+    const initialRoom = (urlParams.get('room') || urlParams.get('host') || '').trim().toUpperCase();
+    if (initialRoom) {
+      hostIdInput.value = initialRoom;
+      startBtn.textContent = `Start Tracking (${initialRoom})`;
+      diagText.textContent = `Room ${initialRoom} loaded from QR link — tap Start Tracking.`;
     }
     if (urlParams.get('screenMarkerMm')) {
       SCREEN_MARKER_SIZE_MM = parseFloat(urlParams.get('screenMarkerMm')) || SCREEN_MARKER_SIZE_MM;
       document.getElementById('screenSizeInput').value = SCREEN_MARKER_SIZE_MM;
     }
+
+    hostIdInput.addEventListener('input', () => {
+      if (!isRunning) {
+        const val = hostIdInput.value.trim().toUpperCase();
+        startBtn.textContent = val ? `Start Tracking (${val})` : 'Start Tracking';
+      }
+    });
 
     /*************************************************************************
      * STATE & DOM REFERENCES
@@ -237,7 +256,6 @@
     const fpsVal = document.getElementById('fpsVal');
     const resVal = document.getElementById('resVal');
     const markersVal = document.getElementById('markersVal');
-    const startBtn = document.getElementById('startBtn');
     const togglePreviewBtn = document.getElementById('togglePreviewBtn');
     const previewWrap = document.getElementById('previewWrap');
 
@@ -306,13 +324,10 @@
       overlayCanvas.height = h;
       resVal.textContent = `${w}×${h}`;
 
-      // Initialize ArUco detector & dual POSIT 3D pose estimators
-      // Focal length approximation: ~0.85 * image width (~65° smartphone horizontal FOV)
       focalLengthPx = w * 0.85;
       detector = new AR.Detector({ dictionaryName: DICTIONARY_NAME });
       rebuildPositEstimators();
 
-      // Attempt manual focus and exposure locks (graceful fallback for iOS Safari)
       videoTrack = stream.getVideoTracks()[0];
       setupCameraControls(videoTrack);
     }
@@ -378,30 +393,64 @@
     }
 
     /*************************************************************************
-     * PEERJS WEBRTC CONNECTION LIFECYCLE (WITH AUTO-RECONNECT)
+     * PEERJS WEBRTC CONNECTION LIFECYCLE (WITH 5S TIMEOUT & AUTO-RECONNECT)
      *************************************************************************/
-    function connectToHost() {
-      const hostId = document.getElementById('hostIdInput').value.trim().toUpperCase();
+    let signalingAttempt = 0;
+    let signalingTimer = null;
+
+    const SIGNALING_OPTIONS = [
+      {
+        debug: 2,
+        config: { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] }
+      },
+      {
+        host: '0.peerjs.com',
+        port: 443,
+        path: '/',
+        secure: true,
+        debug: 2,
+        config: { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] }
+      }
+    ];
+
+    function connectToHost(attemptIdx = 0) {
+      signalingAttempt = attemptIdx;
+      const hostId = hostIdInput.value.trim().toUpperCase();
       if (!hostId) {
-        alert('Please enter the Host Peer ID displayed on master.html.');
+        alert('Please enter the Room / Host Peer ID displayed on master.html.');
         return;
       }
 
+      if (signalingTimer) {
+        clearTimeout(signalingTimer);
+        signalingTimer = null;
+      }
       if (peer) {
         try { peer.destroy(); } catch (_) {}
       }
 
       connBadge.textContent = 'Connecting...';
       connBadge.className = 'badge disconnected';
+      diagText.textContent = `Connecting to signaling server for ${hostId}...`;
 
-      peer = new Peer({
-        debug: 1,
-        config: {
-          iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
+      let opened = false;
+      const opts = SIGNALING_OPTIONS[attemptIdx % SIGNALING_OPTIONS.length];
+      peer = new Peer(opts);
+
+      signalingTimer = setTimeout(() => {
+        if (!opened && isRunning) {
+          diagText.textContent = 'Signaling server timed out (5s) — retrying fallback...';
+          connectToHost(signalingAttempt + 1);
         }
-      });
+      }, 5000);
 
       peer.on('open', () => {
+        opened = true;
+        if (signalingTimer) {
+          clearTimeout(signalingTimer);
+          signalingTimer = null;
+        }
+        diagText.textContent = `Signaling ready — opening WebRTC channel to ${hostId}...`;
         openDataChannel(hostId);
       });
 
@@ -415,6 +464,7 @@
         console.error('PeerJS error:', err);
         connBadge.textContent = `Error: ${err.type}`;
         connBadge.className = 'badge disconnected';
+        diagText.textContent = `PeerJS Error (${err.type}): ${err.message || ''}`;
         setTimeout(() => { if (isRunning) openDataChannel(hostId); }, 2500);
       });
     }
@@ -423,17 +473,18 @@
       if (conn) {
         try { conn.close(); } catch (_) {}
       }
-      // Unreliable / unordered DataChannel minimizes latency for real-time 60Hz tracking
       conn = peer.connect(hostId, { reliable: false, serialization: 'json' });
 
       conn.on('open', () => {
         connBadge.textContent = `Connected (${hostId})`;
         connBadge.className = 'badge connected';
+        diagText.textContent = `Streaming 6DOF pose packets to ${hostId}.`;
       });
 
       conn.on('close', () => {
         connBadge.textContent = 'Disconnected';
         connBadge.className = 'badge disconnected';
+        diagText.textContent = 'DataChannel closed — retrying...';
         setTimeout(() => { if (isRunning) openDataChannel(hostId); }, 2000);
       });
 
@@ -472,16 +523,14 @@
       procCtx.drawImage(video, 0, 0, w, h);
       const imageData = procCtx.getImageData(0, 0, w, h);
 
-      // 1. Detect ArUco markers
       const detected = detector.detect(imageData);
 
-      // 2. Estimate 3D pose (POSIT) using the marker's true physical scale
       const markerPayloads = [];
       for (let i = 0; i < detected.length; i++) {
         const m = detected[i];
         const centeredCorners = m.corners.map(c => ({
           x: c.x - w * 0.5,
-          y: h * 0.5 - c.y // Flip Y so +Y is up in POSIT camera space
+          y: h * 0.5 - c.y
         }));
 
         const estimator = SCREEN_CORNER_IDS.has(m.id) ? positScreen : positBroom;
@@ -493,14 +542,12 @@
             id: m.id,
             corners: m.corners,
             rvec: rotationMatrixToRodrigues(R),
-            // Convert POSIT translation (+X right, +Y up, +Z forward) to CV (+X right, +Y down, +Z forward)
             tvec: [t[0], -t[1], t[2]],
             rotMat: R
           });
         }
       }
 
-      // 3. Stream JSON packet to master.html over WebRTC DataChannel
       const phoneId = parseInt(document.getElementById('phoneRole').value, 10);
       if (conn && conn.open) {
         conn.send({
@@ -510,7 +557,6 @@
         });
       }
 
-      // 4. Update telemetry & optional preview overlay
       frameCount++;
       const now = performance.now();
       if (now - lastFpsTime >= 500) {
@@ -548,19 +594,24 @@
      *************************************************************************/
     startBtn.addEventListener('click', async () => {
       if (isRunning) return;
+      const roomVal = hostIdInput.value.trim().toUpperCase();
+      if (!roomVal) {
+        alert('Please enter the Room / Host Peer ID from master.html.');
+        return;
+      }
       startBtn.disabled = true;
-      startBtn.textContent = 'Starting...';
+      startBtn.textContent = 'Starting Camera...';
       try {
         await requestWakeLock();
         await initCamera();
-        connectToHost();
         isRunning = true;
+        connectToHost(0);
         startBtn.textContent = 'Tracking Active';
         requestAnimationFrame(processFrame);
       } catch (err) {
         alert('Startup error: ' + err.message);
         startBtn.disabled = false;
-        startBtn.textContent = 'Start Tracking';
+        startBtn.textContent = `Start Tracking (${roomVal})`;
       }
     });
   </script>

@@ -19,6 +19,7 @@
       --cyan: #38bdf8;
       --ok: #3fb950;
       --warn: #d29922;
+      --err: #f85149;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body {
@@ -80,7 +81,7 @@
       position: fixed;
       top: 60px;
       right: 14px;
-      width: 410px;
+      width: 420px;
       max-height: calc(100vh - 76px);
       overflow-y: auto;
       background: var(--panel-bg);
@@ -96,7 +97,7 @@
       transition: transform 0.2s ease, opacity 0.2s ease;
     }
     #drawer.collapsed {
-      transform: translateX(440px);
+      transform: translateX(450px);
       opacity: 0;
       pointer-events: none;
     }
@@ -114,21 +115,40 @@
       display: flex;
       justify-content: space-between;
       align-items: center;
-      gap: 10px;
+      gap: 12px;
     }
     .host-id {
       font-family: monospace;
-      font-size: 1.5rem;
+      font-size: 1.38rem;
       font-weight: 800;
-      letter-spacing: 2px;
+      letter-spacing: 1.5px;
       color: var(--gold);
     }
+    .sig-status {
+      font-size: 0.75rem;
+      font-weight: 600;
+      margin-top: 4px;
+      color: var(--warn);
+      word-break: break-word;
+    }
+    .sig-status.ok { color: var(--ok); }
+    .sig-status.err { color: var(--err); }
     #qrcode {
-      background: #fff;
-      padding: 5px;
+      background: #ffffff;
+      padding: 4px;
       border-radius: 6px;
-      width: 84px;
-      height: 84px;
+      width: 118px;
+      height: 118px;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+    }
+    #qrcode img, #qrcode canvas {
+      width: 110px !important;
+      height: 110px !important;
+      display: block;
     }
     .status-row {
       display: flex;
@@ -167,16 +187,9 @@
     button:hover { border-color: var(--gold); }
     button.primary { background: var(--gold); color: #0d1117; border: none; }
     button.active { background: var(--cyan); color: #0d1117; border: none; }
-    button.danger { border-color: #f85149; color: #f85149; }
+    button.danger { border-color: var(--err); color: var(--err); }
     .hint { font-size: 0.74rem; color: var(--muted); line-height: 1.35; }
     .mono { font-family: monospace; font-size: 0.74rem; color: #a5d6ff; }
-    .toggle-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      font-size: 0.82rem;
-      font-weight: 600;
-    }
   </style>
 </head>
 <body>
@@ -197,12 +210,15 @@
     <div class="section">
       <h2>1. Wireless Sensor Nodes</h2>
       <div class="host-box">
-        <div>
-          <div class="hint">Host Peer ID</div>
-          <div id="hostIdDisplay" class="host-id">......</div>
-          <div class="hint" style="margin-top:4px;">Scan QR or enter ID on phones</div>
+        <div style="flex:1; min-width:0;">
+          <div class="hint">Room / Host Peer ID</div>
+          <div id="hostIdDisplay" class="host-id">BROOM-0000</div>
+          <div id="signalingStatus" class="sig-status">Connecting to signaling server...</div>
+          <div style="margin-top:6px;">
+            <button id="retrySignalingBtn" style="padding:4px 8px;font-size:0.72rem;">Reconnect Signaling</button>
+          </div>
         </div>
-        <div id="qrcode"></div>
+        <div id="qrcode" title="Scan with smartphone camera to open phone.html"></div>
       </div>
       <div class="status-row">
         <span>Phone 1 (Left):</span>
@@ -290,11 +306,6 @@
 
     /*************************************************************************
      * SELF-CONTAINED 3D VECTOR & 4x4 MATRIX MATH LIBRARY
-     * Row-major 16-element matrices:
-     * [ m00, m01, m02, m03,
-     *   m10, m11, m12, m13,
-     *   m20, m21, m22, m23,
-     *   m30, m31, m32, m33 ]
      *************************************************************************/
     const Vec3 = {
       add: (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]],
@@ -453,21 +464,18 @@
 
     /*************************************************************************
      * ON-SCREEN VIRTUAL ARUCO MARKER GENERATOR & EXACT GEOMETRY MAPPING
-     * Decodes exact bit matrices from js-aruco2's ARUCO_MIP_36h12 dictionary
-     * and computes the exact 3D world coordinates of each corner marker center
-     * relative to (0,0,0) = Top-Left of the full <canvas>.
      *************************************************************************/
-    const arucoDict = new AR.Dictionary(DICTIONARY_NAME);
+    const arucoDict = (typeof AR !== 'undefined') ? new AR.Dictionary(DICTIONARY_NAME) : null;
     const markerBitGrids = {};
 
     function getMarkerBitGrid(id) {
       if (markerBitGrids[id]) return markerBitGrids[id];
+      if (!arucoDict) return [[0]];
       const hexCode = arucoDict.codes[id];
-      const tau = arucoDict.tau; // 6x6 inner grid = 36 bits for ARUCO_MIP_36h12
-      const innerSize = Math.round(Math.sqrt(tau)); // 6
-      const totalSize = innerSize + 2; // 8x8 including 1-cell black border
+      const tau = arucoDict.tau;
+      const innerSize = Math.round(Math.sqrt(tau));
+      const totalSize = innerSize + 2;
 
-      // Convert hex string to bit array of length tau
       const bits = [];
       const cleanHex = hexCode.replace(/^0x/i, '');
       for (let i = 0; i < cleanHex.length; i++) {
@@ -478,7 +486,6 @@
       }
       const paddedBits = bits.slice(bits.length - tau);
 
-      // Build 8x8 grid (0 = black, 1 = white)
       const grid = Array.from({ length: totalSize }, () => Array(totalSize).fill(0));
       let idx = 0;
       for (let r = 0; r < innerSize; r++) {
@@ -490,32 +497,30 @@
       return grid;
     }
 
-    // Compute exact pixel & physical millimeter geometry of the 4 on-screen corner markers
+    const canvas = document.getElementById('whiteboard');
+    const ctx = canvas.getContext('2d');
+
     function getOnScreenMarkerGeometry() {
-      const cw = canvas.width;
-      const ch = canvas.height;
+      const cw = canvas.width || window.innerWidth;
+      const ch = canvas.height || window.innerHeight;
       const screenWcm = parseFloat(document.getElementById('screenWcm').value) || 150;
       const screenWmm = screenWcm * 10;
       const mmPerPx = screenWmm / cw;
       const screenHmm = ch * mmPerPx;
 
-      // Size the black ArUco square so it matches SCREEN_MARKER_SIZE_MM (clamped cleanly to viewport)
       const desiredMarkerPx = SCREEN_MARKER_SIZE_MM / mmPerPx;
       const maxAllowedPx = Math.min(cw, ch) * 0.24;
       const markerPx = Math.max(64, Math.min(desiredMarkerPx, maxAllowedPx));
       const actualMarkerMm = markerPx * mmPerPx;
 
-      // Center of each black ArUco square in canvas pixel coordinates
       const insetPx = SCREEN_MARGIN_PX + QUIET_ZONE_PX + markerPx * 0.5;
       const centersPx = {
-        10: { x: insetPx,      y: insetPx },      // Top-Left
-        11: { x: cw - insetPx, y: insetPx },      // Top-Right
-        12: { x: cw - insetPx, y: ch - insetPx }, // Bottom-Right
-        13: { x: insetPx,      y: ch - insetPx }  // Bottom-Left
+        10: { x: insetPx,      y: insetPx },
+        11: { x: cw - insetPx, y: insetPx },
+        12: { x: cw - insetPx, y: ch - insetPx },
+        13: { x: insetPx,      y: ch - insetPx }
       };
 
-      // Exact 3D world coordinates (mm) of each marker center in Whiteboard World Space
-      // where (0,0,0) is the exact Top-Left corner of the full <canvas>
       const centersWorldMm = {
         10: [centersPx[10].x * mmPerPx, centersPx[10].y * mmPerPx, 0],
         11: [centersPx[11].x * mmPerPx, centersPx[11].y * mmPerPx, 0],
@@ -538,11 +543,9 @@
         const halfM = markerPx * 0.5;
         const outerHalf = halfM + QUIET_ZONE_PX;
 
-        // 1. White Quiet-Zone Box (critical for reliable ArUco thresholding on dark backgrounds)
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(c.x - outerHalf, c.y - outerHalf, outerHalf * 2, outerHalf * 2);
 
-        // 2. Render exact 8x8 ArUco bit matrix
         const grid = getMarkerBitGrid(id);
         const cellPx = markerPx / grid.length;
         const startX = c.x - halfM;
@@ -551,7 +554,6 @@
         for (let r = 0; r < grid.length; r++) {
           for (let col = 0; col < grid.length; col++) {
             ctx.fillStyle = grid[r][col] === 1 ? '#ffffff' : '#000000';
-            // +0.6px overlap prevents subpixel white hairlines between black cells
             ctx.fillRect(
               startX + col * cellPx,
               startY + r * cellPx,
@@ -561,15 +563,13 @@
           }
         }
 
-        // 3. Corner ID label inside quiet zone margin
         ctx.fillStyle = '#111827';
         ctx.font = 'bold 13px monospace';
         ctx.textAlign = 'center';
         ctx.fillText(`ID #${id}`, c.x, c.y + halfM + 22);
       }
 
-      // 4. Physical Calibration Ruler Bar at bottom-center
-      const rulerMm = actualMarkerMm >= 80 ? 100 : 50; // 10 cm or 5 cm ruler bar
+      const rulerMm = actualMarkerMm >= 80 ? 100 : 50;
       const rulerPx = rulerMm / mmPerPx;
       const rx = (geom.cw - rulerPx) * 0.5;
       const ry = geom.ch - 64;
@@ -827,14 +827,13 @@
     }
 
     /*************************************************************************
-     * DEMO / SIMULATION MODE (Virtual 6DOF Broomsticks & 3D Ray Projection)
+     * DEMO / SIMULATION MODE
      *************************************************************************/
     function generateSimulatedBrooms(nowSec) {
       const geom = getOnScreenMarkerGeometry();
       const W = geom.screenWmm;
       const H = geom.screenHmm;
 
-      // Broom 1: Sweeping Lissajous spell figure-8 from player position (~1.4m in front of screen)
       const O1 = [W * 0.35 + Math.sin(nowSec * 0.8) * 120, H * 0.65, 1400];
       const target1 = [
         W * (0.5 + 0.34 * Math.sin(nowSec * 1.4)),
@@ -844,7 +843,6 @@
       const d1 = Vec3.normalize(Vec3.sub(target1, O1));
       const t1 = -O1[2] / d1[2];
 
-      // Broom 2: Counter-orbiting spiral spell path from right player position
       const O2 = [W * 0.68 + Math.cos(nowSec * 0.7) * 120, H * 0.65, 1450];
       const target2 = [
         W * (0.5 + 0.32 * Math.cos(nowSec * 1.1)),
@@ -860,9 +858,8 @@
       };
     }
 
-    // Simple perspective projection of 3D world points onto the 2D canvas for Demo debug rays
     function projectWorldToCanvas(pt3D, geom) {
-      const cameraZ = 1800; // Virtual observer camera 1.8m back from screen center
+      const cameraZ = 1800;
       const cx = geom.screenWmm * 0.5;
       const cy = geom.screenHmm * 0.5;
       const scale = cameraZ / Math.max(200, cameraZ - pt3D[2]);
@@ -875,40 +872,153 @@
     }
 
     /*************************************************************************
-     * PEERJS HOST SERVER & INCOMING SENSOR PACKETS
+     * DETERMINISTIC ROOM ID, GUARANTEED QR RENDERING & PEERJS SIGNALING
      *************************************************************************/
     const latestPackets = { 1: null, 2: null };
 
-    function generateShortId() {
+    // 1. Generate deterministic, readable room ID immediately on load (e.g., BROOM-7K4M)
+    function generateRoomId() {
       const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-      let id = '';
-      for (let i = 0; i < 6; i++) id += chars[Math.floor(Math.random() * chars.length)];
-      return id;
+      let suffix = '';
+      for (let i = 0; i < 4; i++) {
+        suffix += chars[Math.floor(Math.random() * chars.length)];
+      }
+      return `BROOM-${suffix}`;
     }
 
-    const hostId = generateShortId();
-    document.getElementById('hostIdDisplay').textContent = hostId;
+    const roomId = generateRoomId();
+    const hostIdDisplay = document.getElementById('hostIdDisplay');
+    const signalingStatusEl = document.getElementById('signalingStatus');
+    hostIdDisplay.textContent = roomId;
 
+    function setSignalingStatus(text, stateClass = '') {
+      signalingStatusEl.textContent = text;
+      signalingStatusEl.className = `sig-status ${stateClass}`.trim();
+    }
+
+    // Derive full phone.html launch URL dynamically from current location
+    function buildPhoneLaunchUrl() {
+      const geom = getOnScreenMarkerGeometry();
+      const baseUrl = window.location.href.split('#')[0].split('?')[0];
+      const phoneBase = baseUrl.endsWith('/')
+        ? `${baseUrl}phone.html`
+        : baseUrl.replace(/[^/]*$/, 'phone.html');
+      const url = new URL(phoneBase);
+      url.searchParams.set('room', roomId);
+      url.searchParams.set('screenMarkerMm', geom.actualMarkerMm.toFixed(1));
+      return url.toString();
+    }
+
+    // 2. Render 110x110 QR Code immediately without waiting for PeerJS open,
+    // with automatic fallback to qrserver.com API <img> if QRCode CDN fails
     function renderQRCode() {
       const qrContainer = document.getElementById('qrcode');
+      const launchUrl = buildPhoneLaunchUrl();
       qrContainer.innerHTML = '';
-      const geom = getOnScreenMarkerGeometry();
-      const phoneUrl = new URL('phone.html', window.location.href);
-      phoneUrl.searchParams.set('host', hostId);
-      phoneUrl.searchParams.set('screenMarkerMm', geom.actualMarkerMm.toFixed(1));
-      new QRCode(qrContainer, {
-        text: phoneUrl.toString(),
-        width: 74,
-        height: 74,
-        colorDark: '#000000',
-        colorLight: '#ffffff'
-      });
+
+      const renderFallbackImg = () => {
+        qrContainer.innerHTML = '';
+        const img = document.createElement('img');
+        img.width = 110;
+        img.height = 110;
+        img.alt = `QR Code for ${roomId}`;
+        img.src = `https://api.qrserver.com/v1/create-qr-code/?size=110x110&data=${encodeURIComponent(launchUrl)}`;
+        qrContainer.appendChild(img);
+      };
+
+      try {
+        if (typeof QRCode === 'function') {
+          new QRCode(qrContainer, {
+            text: launchUrl,
+            width: 110,
+            height: 110,
+            colorDark: '#000000',
+            colorLight: '#ffffff',
+            correctLevel: QRCode.CorrectLevel ? QRCode.CorrectLevel.M : 0
+          });
+          // Verify qrcodejs actually injected an img/canvas element
+          setTimeout(() => {
+            if (!qrContainer.querySelector('img, canvas')) {
+              renderFallbackImg();
+            }
+          }, 100);
+        } else {
+          renderFallbackImg();
+        }
+      } catch (err) {
+        console.warn('QRCode library failed, using API image fallback:', err);
+        renderFallbackImg();
+      }
     }
 
-    function initHostPeer() {
-      const peer = new Peer(hostId, {
-        debug: 1,
-        config: { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] }
+    // 3. PeerJS Initialization with explicit roomId, 5-second timeout fallback & error diagnostics
+    let activePeer = null;
+    let signalingTimeoutTimer = null;
+    let serverAttemptIndex = 0;
+
+    const SIGNALING_PROFILES = [
+      // Attempt 0: Default PeerJS Cloud (0.peerjs.com)
+      {
+        label: '0.peerjs.com (default cloud)',
+        options: {
+          debug: 2,
+          config: { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] }
+        }
+      },
+      // Attempt 1: Explicit 0.peerjs.com port 443 secure WebSocket
+      {
+        label: '0.peerjs.com:443 (explicit WSS)',
+        options: {
+          host: '0.peerjs.com',
+          port: 443,
+          path: '/',
+          secure: true,
+          debug: 2,
+          config: { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] }
+        }
+      }
+    ];
+
+    function initHostPeer(profileIdx = 0) {
+      serverAttemptIndex = profileIdx;
+      const profile = SIGNALING_PROFILES[profileIdx % SIGNALING_PROFILES.length];
+
+      if (signalingTimeoutTimer) {
+        clearTimeout(signalingTimeoutTimer);
+        signalingTimeoutTimer = null;
+      }
+      if (activePeer) {
+        try { activePeer.destroy(); } catch (_) {}
+        activePeer = null;
+      }
+
+      setSignalingStatus(`Connecting to signaling server (${profile.label})...`);
+
+      if (typeof Peer !== 'function') {
+        setSignalingStatus('Error: PeerJS CDN script failed to load (check network/adblocker).', 'err');
+        return;
+      }
+
+      let opened = false;
+      const peer = new Peer(roomId, profile.options);
+      activePeer = peer;
+
+      // 5-second watchdog: if PeerJS cloud hangs without firing 'open' or 'error', retry/fallback
+      signalingTimeoutTimer = setTimeout(() => {
+        if (!opened && activePeer === peer) {
+          setSignalingStatus(`Signaling timeout (5s) on ${profile.label} — retrying fallback...`, 'err');
+          initHostPeer(serverAttemptIndex + 1);
+        }
+      }, 5000);
+
+      peer.on('open', (id) => {
+        opened = true;
+        if (signalingTimeoutTimer) {
+          clearTimeout(signalingTimeoutTimer);
+          signalingTimeoutTimer = null;
+        }
+        hostIdDisplay.textContent = id;
+        setSignalingStatus(`Ready for phones (${id})`, 'ok');
       });
 
       peer.on('connection', (conn) => {
@@ -922,16 +1032,28 @@
       });
 
       peer.on('disconnected', () => {
-        setTimeout(() => { if (!peer.destroyed) peer.reconnect(); }, 1500);
+        setSignalingStatus('Signaling disconnected — attempting reconnect...', 'warn');
+        setTimeout(() => {
+          if (activePeer === peer && !peer.destroyed) {
+            try { peer.reconnect(); } catch (_) {}
+          }
+        }, 1500);
+      });
+
+      peer.on('error', (err) => {
+        console.error('PeerJS error:', err);
+        const msg = err && err.message ? err.message : String(err?.type || err);
+        setSignalingStatus(`PeerJS Error (${err?.type || 'unknown'}): ${msg}`, 'err');
       });
     }
+
+    document.getElementById('retrySignalingBtn').addEventListener('click', () => {
+      initHostPeer(serverAttemptIndex + 1);
+    });
 
     /*************************************************************************
      * WHITEBOARD CANVAS, ONE-EURO SMOOTHING & MAGICAL SPELL RENDERER
      *************************************************************************/
-    const canvas = document.getElementById('whiteboard');
-    const ctx = canvas.getContext('2d');
-
     const paintCanvas = document.createElement('canvas');
     const paintCtx = paintCanvas.getContext('2d');
 
@@ -951,7 +1073,6 @@
       renderQRCode();
     }
     window.addEventListener('resize', resizeCanvases);
-    resizeCanvases();
 
     const filters = {
       1: { x: new OneEuroFilter(1.2, 0.015), y: new OneEuroFilter(1.2, 0.015), lastPt: null },
@@ -972,7 +1093,6 @@
       const nowSec = nowMs * 0.001;
       const geom = getOnScreenMarkerGeometry();
 
-      // 1. Update phone connection pills & visible corner markers
       for (const pid of [1, 2]) {
         const pkt = latestPackets[pid];
         const el = document.getElementById(`p${pid}Status`);
@@ -989,7 +1109,6 @@
       const p2Corners = (latestPackets[2]?.markers || []).filter(m => SCREEN_CORNER_IDS.includes(m.id)).map(m => m.id);
       document.getElementById('cornerVis').textContent = `P1:[${p1Corners}] P2:[${p2Corners}]`;
 
-      // 2. Compute hits either from real stereo tracking or Demo Simulation Mode
       let hits;
       if (simulationMode) {
         hits = generateSimulatedBrooms(nowSec);
@@ -1006,7 +1125,6 @@
         `B1: ${hits[1] ? `(${(hits[1].u*100).toFixed(0)}%, ${(hits[1].v*100).toFixed(0)}%)` : '—'} | ` +
         `B2: ${hits[2] ? `(${(hits[2].u*100).toFixed(0)}%, ${(hits[2].v*100).toFixed(0)}%)` : '—'}`;
 
-      // 3. Smooth coordinates & draw spell trails on persistent paintCanvas
       const cursors = {};
       for (const bId of [1, 2]) {
         const hit = hits[bId];
@@ -1050,27 +1168,22 @@
         }
       }
 
-      // 4. Composite main display canvas
       ctx.fillStyle = '#06080c';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
       ctx.drawImage(paintCanvas, 0, 0);
 
-      // 5. Render Virtual On-Screen Calibration Markers (10-13) if toggled on
       if (showOnScreenMarkers) {
         drawOnScreenCalibrationOverlay(ctx);
       }
 
-      // 6. Render live broom cursors & 3D ray-intersection debug lines
       for (const bId of [1, 2]) {
         const c = cursors[bId];
         if (!c) continue;
         const style = BROOM_STYLES[bId];
 
-        // In Simulation Mode (or when debug drawer is open), draw 3D broomstick handle & ray to Z=0
         if (simulationMode && c.hit.originWorld) {
           const origin2D = projectWorldToCanvas(c.hit.originWorld, geom);
           ctx.save();
-          // Dashed 3D projection ray from collar to whiteboard hit point
           ctx.setLineDash([8, 8]);
           ctx.strokeStyle = style.trail;
           ctx.lineWidth = 2;
@@ -1079,7 +1192,6 @@
           ctx.lineTo(c.x, c.y);
           ctx.stroke();
 
-          // Virtual broomstick collar node
           ctx.setLineDash([]);
           ctx.fillStyle = '#161b22';
           ctx.strokeStyle = style.glow;
@@ -1095,7 +1207,6 @@
           ctx.restore();
         }
 
-        // Glowing whiteboard cursor at Z=0 intersection
         ctx.save();
         ctx.shadowColor = style.glow;
         ctx.shadowBlur = 24;
@@ -1169,7 +1280,6 @@
       }
     });
 
-    // Step 1 Calibration: Lock Stereo Camera Extrinsics using exact on-screen marker world coordinates
     document.getElementById('calibrateStereoBtn').addEventListener('click', () => {
       const geom = getOnScreenMarkerGeometry();
       const worldCornerMap = geom.centersWorldMm;
@@ -1202,17 +1312,14 @@
       }
 
       saveCalibration();
-      // Automatically hide on-screen calibration markers once extrinsics are locked
       if (showOnScreenMarkers) toggleOnScreenMarkers();
     });
 
-    // Step 3 Calibration Buttons: Broom Centerline Aiming
     document.getElementById('b1AimTL').addEventListener('click', () => captureCenterlineSample(1, 'tl'));
     document.getElementById('b1AimBR').addEventListener('click', () => captureCenterlineSample(1, 'br'));
     document.getElementById('b2AimTL').addEventListener('click', () => captureCenterlineSample(2, 'tl'));
     document.getElementById('b2AimBR').addEventListener('click', () => captureCenterlineSample(2, 'br'));
 
-    // One-Euro Filter Sliders
     document.getElementById('minCutoffSlider').addEventListener('input', (e) => {
       const val = parseFloat(e.target.value);
       document.getElementById('minCutoffVal').textContent = val.toFixed(1);
@@ -1244,9 +1351,11 @@
       updateCalibrationUI();
     });
 
-    // Boot
+    // Boot immediately: size canvas, load saved calibration, render QR code, connect PeerJS
+    resizeCanvases();
     loadCalibration();
-    initHostPeer();
+    renderQRCode();
+    initHostPeer(0);
     requestAnimationFrame(renderLoop);
   </script>
 </body>
