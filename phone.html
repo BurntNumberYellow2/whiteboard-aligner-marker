@@ -194,17 +194,19 @@
 
   <script>
     /*************************************************************************
-     * RESILIENT MULTI-CDN LOADER FOR js-aruco2 (v1.0.3)
+     * RESILIENT MULTI-CDN LOADER FOR js-aruco2 (v2.0.0)
+     * Note: ARUCO_MIP_36h12 is built directly into src/aruco.js (no separate
+     * dictionary file is needed).
      *************************************************************************/
     const ARUCO_FILES = [
       'src/cv.js',
       'src/aruco.js',
-      'src/dictionaries/aruco_mip_36h12.js',
       'src/posit1.js'
     ];
     const ARUCO_CDNS = [
-      'https://unpkg.com/js-aruco2@1.0.3/',
-      'https://cdn.jsdelivr.net/npm/js-aruco2@1.0.3/'
+      'https://cdn.jsdelivr.net/npm/js-aruco2@2.0.0/',
+      'https://unpkg.com/js-aruco2@2.0.0/',
+      'https://damianofalcioni.github.io/js-aruco2/'
     ];
 
     function loadScript(url) {
@@ -218,6 +220,8 @@
       });
     }
 
+    let lastLoadError = '';
+
     async function ensureArucoLoaded() {
       if (typeof AR !== 'undefined' && typeof POS !== 'undefined') return true;
       for (const baseUrl of ARUCO_CDNS) {
@@ -229,6 +233,7 @@
             return true;
           }
         } catch (err) {
+          lastLoadError = err.message;
           console.warn('CDN fallback triggered:', err.message);
         }
       }
