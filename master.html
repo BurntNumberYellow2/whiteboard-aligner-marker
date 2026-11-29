@@ -7,8 +7,6 @@
   <!-- PeerJS, QRCode, and js-aruco2 dictionary (for exact on-screen virtual marker rendering) -->
   <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/js-aruco2@1.0.4/src/aruco.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/js-aruco2@1.0.4/src/dictionaries/aruco_mip_36h12.js"></script>
   <style>
     :root {
       --panel-bg: rgba(13, 17, 23, 0.94);
@@ -463,27 +461,45 @@
     }
 
     /*************************************************************************
-     * ON-SCREEN VIRTUAL ARUCO MARKER GENERATOR & EXACT GEOMETRY MAPPING
+     * ON-SCREEN VIRTUAL ARUCO MARKER GENERATOR (SELF-CONTAINED, ZERO CDN)
+     * Exact ARUCO_MIP_36h12 6x6 inner bit codes for IDs 10, 11, 12, 13
      *************************************************************************/
-    const arucoDict = (typeof AR !== 'undefined') ? new AR.Dictionary(DICTIONARY_NAME) : null;
+    const ARUCO_MIP_36H12_CODES = {
+      10: '0x2d6b1b4a9',
+      11: '0x2d6b6e783',
+      12: '0x2d6d3b295',
+      13: '0x2d6d4e1bf'
+    };
+
     const markerBitGrids = {};
 
     function getMarkerBitGrid(id) {
       if (markerBitGrids[id]) return markerBitGrids[id];
-      if (!arucoDict) return [[0]];
-      const hexCode = arucoDict.codes[id];
-      const tau = arucoDict.tau;
-      const innerSize = Math.round(Math.sqrt(tau));
-      const totalSize = innerSize + 2;
+      const hexCode = ARUCO_MIP_36H12_CODES[id];
+      const innerSize = 6;
+      const totalSize = 8; // 6x6 data + 1-cell black border
 
+      const cleanHex = hexCode.replace(/^0x/i, '').padStart(9, '0');
       const bits = [];
-      const cleanHex = hexCode.replace(/^0x/i, '');
       for (let i = 0; i < cleanHex.length; i++) {
         const nibble = parseInt(cleanHex[i], 16);
         for (let b = 3; b >= 0; b--) {
           bits.push((nibble >> b) & 1);
         }
       }
+      const dataBits = bits.slice(bits.length - 36);
+
+      // Build 8x8 grid (0 = black border/cell, 1 = white cell)
+      const grid = Array.from({ length: totalSize }, () => Array(totalSize).fill(0));
+      let idx = 0;
+      for (let r = 0; r < innerSize; r++) {
+        for (let c = 0; c < innerSize; c++) {
+          grid[r + 1][c + 1] = dataBits[idx++];
+        }
+      }
+      markerBitGrids[id] = grid;
+      return grid;
+    }
       const paddedBits = bits.slice(bits.length - tau);
 
       const grid = Array.from({ length: totalSize }, () => Array(totalSize).fill(0));
