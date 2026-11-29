@@ -4,12 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>BroomTracker — Sensor Node</title>
-  <!-- PeerJS & js-aruco2 (with POSIT 3D pose estimator) via reliable CDNs -->
   <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/js-aruco2@1.0.4/src/cv.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/js-aruco2@1.0.4/src/aruco.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/js-aruco2@1.0.4/src/dictionaries/aruco_mip_36h12.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/js-aruco2@1.0.4/src/posit1.js"></script>
   <style>
     :root {
       --bg: #0d1117;
@@ -167,10 +162,10 @@
       </label>
     </div>
     <div class="row">
-      <button id="startBtn">Start Tracking</button>
+      <button id="startBtn" disabled>Loading Vision Engine...</button>
       <button id="togglePreviewBtn" class="secondary">Hide Preview</button>
     </div>
-    <div id="diagText" class="diag-line">Ready to connect.</div>
+    <div id="diagText" class="diag-line">Loading js-aruco2 & POSIT libraries...</div>
   </div>
 
   <div class="telemetry">
@@ -179,7 +174,6 @@
     <div class="stat"><span>Markers</span><strong id="markersVal">None</strong></div>
   </div>
 
-  <!-- Hardware Manual Focus / Exposure Controls (shown if browser/camera supports it) -->
   <div id="hwControls" class="card slider-group">
     <label id="focusControlWrap" style="display:none;">
       Manual Focus Distance (<span id="focusLabel">0</span>)
@@ -200,10 +194,52 @@
 
   <script>
     /*************************************************************************
-     * CONFIGURATION CONSTANTS
+     * RESILIENT MULTI-CDN LOADER FOR js-aruco2 (Ensures AR & POS are defined)
      *************************************************************************/
-    let BROOM_MARKER_SIZE_MM = 40;   // Physical side length of broom collar markers (IDs 1-8)
-    let SCREEN_MARKER_SIZE_MM = 120; // Physical side length of on-screen corner markers (IDs 10-13)
+    const ARUCO_FILES = [
+      'src/cv.js',
+      'src/aruco.js',
+      'src/dictionaries/aruco_mip_36h12.js',
+      'src/posit1.js'
+    ];
+    const ARUCO_CDNS = [
+      'https://unpkg.com/js-aruco2@1.0.4/',
+      'https://cdn.jsdelivr.net/npm/js-aruco2@1.0.4/'
+    ];
+
+    function loadScript(url) {
+      return new Promise((resolve, reject) => {
+        const s = document.createElement('script');
+        s.src = url;
+        s.async = false;
+        s.onload = () => resolve(url);
+        s.onerror = () => reject(new Error(`Failed to load ${url}`));
+        document.head.appendChild(s);
+      });
+    }
+
+    async function ensureArucoLoaded() {
+      if (typeof AR !== 'undefined' && typeof POS !== 'undefined') return true;
+      for (const baseUrl of ARUCO_CDNS) {
+        try {
+          for (const file of ARUCO_FILES) {
+            await loadScript(baseUrl + file);
+          }
+          if (typeof AR !== 'undefined' && typeof POS !== 'undefined') {
+            return true;
+          }
+        } catch (err) {
+          console.warn('CDN fallback triggered:', err.message);
+        }
+      }
+      return false;
+    }
+
+    /*************************************************************************
+     * CONFIGURATION & STATE
+     *************************************************************************/
+    let BROOM_MARKER_SIZE_MM = 40;
+    let SCREEN_MARKER_SIZE_MM = 120;
     const DICTIONARY_NAME = 'ARUCO_MIP_36h12';
     const SCREEN_CORNER_IDS = new Set([10, 11, 12, 13]);
 
@@ -211,29 +247,38 @@
     const startBtn = document.getElementById('startBtn');
     const diagText = document.getElementById('diagText');
 
-    // Auto-fill Room ID from ?room=BROOM-XXXX (or legacy ?host=) when opened via QR code
     const urlParams = new URLSearchParams(window.location.search);
     const initialRoom = (urlParams.get('room') || urlParams.get('host') || '').trim().toUpperCase();
     if (initialRoom) {
       hostIdInput.value = initialRoom;
-      startBtn.textContent = `Start Tracking (${initialRoom})`;
-      diagText.textContent = `Room ${initialRoom} loaded from QR link — tap Start Tracking.`;
     }
     if (urlParams.get('screenMarkerMm')) {
       SCREEN_MARKER_SIZE_MM = parseFloat(urlParams.get('screenMarkerMm')) || SCREEN_MARKER_SIZE_MM;
       document.getElementById('screenSizeInput').value = SCREEN_MARKER_SIZE_MM;
     }
 
+    // Boot vision engine before enabling Start Tracking
+    ensureArucoLoaded().then((ok) => {
+      if (!ok) {
+        diagText.textContent = 'Error: Could not load js-aruco2 from unpkg or jsDelivr. Check internet/DNS or host js-aruco2 locally.';
+        startBtn.textContent = 'Vision Library Missing';
+        return;
+      }
+      startBtn.disabled = false;
+      const roomVal = hostIdInput.value.trim().toUpperCase();
+      startBtn.textContent = roomVal ? `Start Tracking (${roomVal})` : 'Start Tracking';
+      diagText.textContent = roomVal
+        ? `Vision engine ready. Room ${roomVal} loaded — tap Start Tracking.`
+        : 'Vision engine ready. Enter Room ID and tap Start Tracking.';
+    });
+
     hostIdInput.addEventListener('input', () => {
-      if (!isRunning) {
+      if (!isRunning && !startBtn.disabled) {
         const val = hostIdInput.value.trim().toUpperCase();
         startBtn.textContent = val ? `Start Tracking (${val})` : 'Start Tracking';
       }
     });
 
-    /*************************************************************************
-     * STATE & DOM REFERENCES
-     *************************************************************************/
     let peer = null;
     let conn = null;
     let isRunning = false;
@@ -275,14 +320,10 @@
       togglePreviewBtn.textContent = showPreview ? 'Hide Preview' : 'Show Preview';
     });
 
-    /*************************************************************************
-     * SCREEN WAKE LOCK API
-     *************************************************************************/
     async function requestWakeLock() {
       try {
         if ('wakeLock' in navigator) {
           wakeLock = await navigator.wakeLock.request('screen');
-          wakeLock.addEventListener('release', () => console.log('Wake Lock released'));
         }
       } catch (err) {
         console.warn('Wake Lock unavailable:', err.message);
@@ -292,10 +333,11 @@
       if (document.visibilityState === 'visible' && isRunning) requestWakeLock();
     });
 
-    /*************************************************************************
-     * CAMERA INITIALIZATION & MANUAL FOCUS / EXPOSURE LOCK
-     *************************************************************************/
     async function initCamera() {
+      if (typeof AR === 'undefined' || typeof POS === 'undefined') {
+        throw new Error('AR / POS vision libraries failed to load from CDN.');
+      }
+
       const constraintsList = [
         { video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
         { video: { facingMode: { ideal: 'environment' }, width: { ideal: 640 }, height: { ideal: 480 } }, audio: false },
@@ -392,25 +434,12 @@
       }
     }
 
-    /*************************************************************************
-     * PEERJS WEBRTC CONNECTION LIFECYCLE (WITH 5S TIMEOUT & AUTO-RECONNECT)
-     *************************************************************************/
     let signalingAttempt = 0;
     let signalingTimer = null;
 
     const SIGNALING_OPTIONS = [
-      {
-        debug: 2,
-        config: { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] }
-      },
-      {
-        host: '0.peerjs.com',
-        port: 443,
-        path: '/',
-        secure: true,
-        debug: 2,
-        config: { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] }
-      }
+      { debug: 2, config: { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] } },
+      { host: '0.peerjs.com', port: 443, path: '/', secure: true, debug: 2, config: { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] } }
     ];
 
     function connectToHost(attemptIdx = 0) {
@@ -487,15 +516,8 @@
         diagText.textContent = 'DataChannel closed — retrying...';
         setTimeout(() => { if (isRunning) openDataChannel(hostId); }, 2000);
       });
-
-      conn.on('error', (err) => {
-        console.warn('DataChannel error:', err);
-      });
     }
 
-    /*************************************************************************
-     * 3D POSE ESTIMATION & VISION LOOP
-     *************************************************************************/
     function rotationMatrixToRodrigues(R) {
       const trace = R[0][0] + R[1][1] + R[2][2];
       const cosTheta = Math.max(-1, Math.min(1, (trace - 1) * 0.5));
@@ -589,9 +611,6 @@
       }
     }
 
-    /*************************************************************************
-     * ENTRYPOINT
-     *************************************************************************/
     startBtn.addEventListener('click', async () => {
       if (isRunning) return;
       const roomVal = hostIdInput.value.trim().toUpperCase();
