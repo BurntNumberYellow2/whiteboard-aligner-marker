@@ -196,8 +196,6 @@
   <script>
     /*************************************************************************
      * RESILIENT MULTI-CDN LOADER FOR js-aruco2 (v2.0.0)
-     * Loads src/cv.js and src/aruco.js (which includes ARUCO_MIP_36h12).
-     * 3D pose estimation is handled by the self-contained SquarePoseEstimator.
      *************************************************************************/
     const ARUCO_FILES = [
       'src/cv.js',
@@ -241,9 +239,24 @@
     }
 
     /*************************************************************************
-     * SELF-CONTAINED 3D SQUARE MARKER POSE ESTIMATOR (Replaces POS.Posit)
-     * Computes 3D rotation matrix R and translation [tx, ty, tz] in mm from
-     * the 4 image corners of a square marker of known physical side length.
+     * CALIBRATED BIT-PATTERN RE-MAPPER (Maps detected dictionary IDs to
+     * master.html's exact on-screen bit patterns 10, 11, 12, 13)
+     *************************************************************************/
+    const DETECTED_TO_CANONICAL_ID = {
+      117: 10, // Top-Left screen marker
+      111: 11, // Top-Right screen marker
+      9:   12, // Bottom-Right screen marker
+      71:  13  // Bottom-Left screen marker
+    };
+
+    function normalizeMarkerId(rawId) {
+      return Object.prototype.hasOwnProperty.call(DETECTED_TO_CANONICAL_ID, rawId)
+        ? DETECTED_TO_CANONICAL_ID[rawId]
+        : rawId;
+    }
+
+    /*************************************************************************
+     * SELF-CONTAINED 3D SQUARE MARKER POSE ESTIMATOR
      *************************************************************************/
     class SquarePoseEstimator {
       constructor(markerSizeMm, focalLengthPx) {
@@ -251,7 +264,6 @@
         this.f = focalLengthPx;
       }
 
-      // Solve 8x8 linear system A * x = b via Gaussian elimination with partial pivoting
       solveLinear8(A, b) {
         const n = 8;
         const M = A.map((row, i) => [...row, b[i]]);
@@ -273,13 +285,11 @@
         return M.map(row => row[n]);
       }
 
-      // Compute 3D pose from centered image corners [{x, y}, ...] (+X right, +Y up)
       pose(centeredCorners) {
         if (!centeredCorners || centeredCorners.length !== 4) return null;
         const s = this.halfSize;
         const f = this.f;
 
-        // Marker 3D corners in local marker frame (TL, TR, BR, BL)
         const objPts = [
           [-s,  s],
           [ s,  s],
@@ -287,10 +297,8 @@
           [-s, -s]
         ];
 
-        // Normalized image coordinates (u = x/f, v = y/f)
         const imgPts = centeredCorners.map(c => [c.x / f, c.y / f]);
 
-        // Estimate planar homography H mapping marker (X, Y, 1) -> (u, v, 1)
         const A = [];
         const b = [];
         for (let i = 0; i < 4; i++) {
@@ -305,12 +313,10 @@
         const h = this.solveLinear8(A, b);
         if (!h) return null;
 
-        // Columns of H: h1 = [h0, h3, h6], h2 = [h1, h4, h7], h3 = [h2, h5, 1]
         let h1 = [h[0], h[3], h[6]];
         let h2 = [h[1], h[4], h[7]];
         let h3 = [h[2], h[5], 1.0];
 
-        // Ensure marker is in front of camera (tz > 0)
         if (h3[2] < 0) {
           h1 = h1.map(v => -v);
           h2 = h2.map(v => -v);
@@ -321,7 +327,6 @@
         const norm2 = Math.hypot(h2[0], h2[1], h2[2]);
         const scale = 2.0 / ((norm1 + norm2) || 1);
 
-        // Orthonormalize rotation columns r1, r2, r3 = r1 x r2
         let r1 = h1.map(v => v / (norm1 || 1));
         let r2 = h2.map(v => v / (norm2 || 1));
         const dot12 = r1[0]*r2[0] + r1[1]*r2[1] + r1[2]*r2[2];
@@ -358,7 +363,6 @@
     const startBtn = document.getElementById('startBtn');
     const diagText = document.getElementById('diagText');
 
-    // Auto-fill Room ID from ?room=BROOM-XXXX (or legacy ?host=) when opened via QR code
     const urlParams = new URLSearchParams(window.location.search);
     const initialRoom = (urlParams.get('room') || urlParams.get('host') || '').trim().toUpperCase();
     if (initialRoom) {
@@ -369,7 +373,6 @@
       document.getElementById('screenSizeInput').value = SCREEN_MARKER_SIZE_MM;
     }
 
-    // Boot vision engine before enabling Start Tracking
     ensureArucoLoaded().then((ok) => {
       if (!ok) {
         diagText.textContent = `Error: ${lastLoadError || 'Could not load js-aruco2.'}`;
@@ -432,9 +435,6 @@
       togglePreviewBtn.textContent = showPreview ? 'Hide Preview' : 'Show Preview';
     });
 
-    /*************************************************************************
-     * SCREEN WAKE LOCK API
-     *************************************************************************/
     async function requestWakeLock() {
       try {
         if ('wakeLock' in navigator) {
@@ -448,9 +448,6 @@
       if (document.visibilityState === 'visible' && isRunning) requestWakeLock();
     });
 
-    /*************************************************************************
-     * CAMERA INITIALIZATION & MANUAL FOCUS / EXPOSURE LOCK
-     *************************************************************************/
     async function initCamera() {
       if (typeof AR === 'undefined') {
         throw new Error('AR vision library failed to load from CDN.');
@@ -552,9 +549,6 @@
       }
     }
 
-    /*************************************************************************
-     * PEERJS WEBRTC CONNECTION LIFECYCLE (WITH 5S TIMEOUT & AUTO-RECONNECT)
-     *************************************************************************/
     let signalingAttempt = 0;
     let signalingTimer = null;
 
@@ -639,9 +633,6 @@
       });
     }
 
-    /*************************************************************************
-     * 3D POSE ESTIMATION & VISION LOOP
-     *************************************************************************/
     function rotationMatrixToRodrigues(R) {
       const trace = R[0][0] + R[1][1] + R[2][2];
       const cosTheta = Math.max(-1, Math.min(1, (trace - 1) * 0.5));
@@ -674,18 +665,20 @@
       const markerPayloads = [];
       for (let i = 0; i < detected.length; i++) {
         const m = detected[i];
+        const canonicalId = normalizeMarkerId(m.id);
+
         const centeredCorners = m.corners.map(c => ({
           x: c.x - w * 0.5,
           y: h * 0.5 - c.y
         }));
 
-        const estimator = SCREEN_CORNER_IDS.has(m.id) ? positScreen : positBroom;
+        const estimator = SCREEN_CORNER_IDS.has(canonicalId) ? positScreen : positBroom;
         const pose = estimator.pose(centeredCorners);
         if (pose && pose.bestRotation && pose.bestTranslation) {
           const R = pose.bestRotation;
           const t = pose.bestTranslation;
           markerPayloads.push({
-            id: m.id,
+            id: canonicalId,
             corners: m.corners,
             rvec: rotationMatrixToRodrigues(R),
             tvec: [t[0], -t[1], t[2]],
@@ -735,9 +728,6 @@
       }
     }
 
-    /*************************************************************************
-     * ENTRYPOINT
-     *************************************************************************/
     startBtn.addEventListener('click', async () => {
       if (isRunning) return;
       const roomVal = hostIdInput.value.trim().toUpperCase();
