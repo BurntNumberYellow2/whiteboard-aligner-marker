@@ -1,0 +1,568 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>BroomTracker — Sensor Node</title>
+  <!-- PeerJS & js-aruco2 (with POSIT 3D pose estimator) via reliable CDNs -->
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/js-aruco2@1.0.4/src/cv.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/js-aruco2@1.0.4/src/aruco.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/js-aruco2@1.0.4/src/dictionaries/aruco_mip_36h12.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/js-aruco2@1.0.4/src/posit1.js"></script>
+  <style>
+    :root {
+      --bg: #0d1117;
+      --surface: #161b22;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #f0b429;
+      --ok: #3fb950;
+      --err: #f85149;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      min-height: 100vh;
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 10px;
+    }
+    h1 { font-size: 1.1rem; font-weight: 700; letter-spacing: 0.3px; }
+    .badge {
+      font-size: 0.78rem;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: #21262d;
+      border: 1px solid var(--border);
+    }
+    .badge.connected { color: var(--ok); border-color: var(--ok); }
+    .badge.disconnected { color: var(--err); border-color: var(--err); }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    label {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      font-size: 0.82rem;
+      color: var(--muted);
+    }
+    input[type="text"], input[type="number"], select {
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-size: 0.95rem;
+      width: 100%;
+    }
+    input[type="text"] { text-transform: uppercase; }
+    .row { display: flex; gap: 10px; }
+    .row > * { flex: 1; }
+    button {
+      background: var(--accent);
+      color: #0d1117;
+      font-weight: 700;
+      font-size: 1rem;
+      border: none;
+      border-radius: 8px;
+      padding: 12px;
+      cursor: pointer;
+    }
+    button.secondary {
+      background: #21262d;
+      color: var(--text);
+      border: 1px solid var(--border);
+      font-weight: 600;
+    }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .telemetry {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+      text-align: center;
+    }
+    .stat {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px;
+    }
+    .stat span { display: block; font-size: 0.72rem; color: var(--muted); }
+    .stat strong { font-size: 0.95rem; color: var(--text); }
+    #previewWrap {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      background: #000;
+      border-radius: 8px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+    }
+    #previewWrap.hidden { display: none; }
+    canvas#overlayCanvas {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: block;
+    }
+    video { display: none; }
+    .slider-group { display: none; flex-direction: column; gap: 10px; }
+    .slider-group.visible { display: flex; }
+    input[type="range"] { width: 100%; accent-color: var(--accent); }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>⚡ BroomTracker Node</h1>
+    <span id="connBadge" class="badge disconnected">Disconnected</span>
+  </header>
+
+  <div class="card">
+    <div class="row">
+      <label>
+        Host Peer ID
+        <input id="hostIdInput" type="text" placeholder="e.g. WIZARD" maxlength="16" />
+      </label>
+      <label>
+        Phone Role
+        <select id="phoneRole">
+          <option value="1">Phone 1 (Left)</option>
+          <option value="2">Phone 2 (Right)</option>
+        </select>
+      </label>
+    </div>
+    <div class="row">
+      <label>
+        Broom Marker (mm)
+        <input id="broomSizeInput" type="number" value="40" min="10" max="500" />
+      </label>
+      <label>
+        Screen Marker (mm)
+        <input id="screenSizeInput" type="number" value="120" min="10" max="1000" />
+      </label>
+    </div>
+    <div class="row">
+      <button id="startBtn">Start Tracking</button>
+      <button id="togglePreviewBtn" class="secondary">Hide Preview</button>
+    </div>
+  </div>
+
+  <div class="telemetry">
+    <div class="stat"><span>FPS</span><strong id="fpsVal">0</strong></div>
+    <div class="stat"><span>Resolution</span><strong id="resVal">—</strong></div>
+    <div class="stat"><span>Markers</span><strong id="markersVal">None</strong></div>
+  </div>
+
+  <!-- Hardware Manual Focus / Exposure Controls (shown if browser/camera supports it) -->
+  <div id="hwControls" class="card slider-group">
+    <label id="focusControlWrap" style="display:none;">
+      Manual Focus Distance (<span id="focusLabel">0</span>)
+      <input id="focusSlider" type="range" step="0.01" />
+    </label>
+    <label id="exposureControlWrap" style="display:none;">
+      Manual Exposure Time (<span id="exposureLabel">0</span>)
+      <input id="exposureSlider" type="range" step="1" />
+    </label>
+  </div>
+
+  <div id="previewWrap">
+    <canvas id="overlayCanvas"></canvas>
+  </div>
+
+  <!-- Hidden processing video & offscreen capture canvas -->
+  <video id="video" playsinline muted></video>
+  <canvas id="procCanvas" style="display:none;"></canvas>
+
+  <script>
+    /*************************************************************************
+     * CONFIGURATION CONSTANTS
+     *************************************************************************/
+    let BROOM_MARKER_SIZE_MM = 40;   // Physical side length of broom collar markers (IDs 1-8)
+    let SCREEN_MARKER_SIZE_MM = 120; // Physical side length of on-screen corner markers (IDs 10-13)
+    const DICTIONARY_NAME = 'ARUCO_MIP_36h12';
+    const SCREEN_CORNER_IDS = new Set([10, 11, 12, 13]);
+
+    // Read ?host=XXXXXX and optional ?screenMarkerMm=120 from URL if launched via QR code
+    const urlParams = new URLSearchParams(window.location.search);
+    if (urlParams.get('host')) {
+      document.getElementById('hostIdInput').value = urlParams.get('host').toUpperCase();
+    }
+    if (urlParams.get('screenMarkerMm')) {
+      SCREEN_MARKER_SIZE_MM = parseFloat(urlParams.get('screenMarkerMm')) || SCREEN_MARKER_SIZE_MM;
+      document.getElementById('screenSizeInput').value = SCREEN_MARKER_SIZE_MM;
+    }
+
+    /*************************************************************************
+     * STATE & DOM REFERENCES
+     *************************************************************************/
+    let peer = null;
+    let conn = null;
+    let isRunning = false;
+    let showPreview = true;
+    let wakeLock = null;
+    let videoTrack = null;
+
+    let detector = null;
+    let positBroom = null;
+    let positScreen = null;
+    let focalLengthPx = 1088;
+
+    const video = document.getElementById('video');
+    const procCanvas = document.getElementById('procCanvas');
+    const procCtx = procCanvas.getContext('2d', { willReadFrequently: true });
+    const overlayCanvas = document.getElementById('overlayCanvas');
+    const overlayCtx = overlayCanvas.getContext('2d');
+
+    const connBadge = document.getElementById('connBadge');
+    const fpsVal = document.getElementById('fpsVal');
+    const resVal = document.getElementById('resVal');
+    const markersVal = document.getElementById('markersVal');
+    const startBtn = document.getElementById('startBtn');
+    const togglePreviewBtn = document.getElementById('togglePreviewBtn');
+    const previewWrap = document.getElementById('previewWrap');
+
+    function rebuildPositEstimators() {
+      BROOM_MARKER_SIZE_MM = parseFloat(document.getElementById('broomSizeInput').value) || 40;
+      SCREEN_MARKER_SIZE_MM = parseFloat(document.getElementById('screenSizeInput').value) || 120;
+      positBroom = new POS.Posit(BROOM_MARKER_SIZE_MM, focalLengthPx);
+      positScreen = new POS.Posit(SCREEN_MARKER_SIZE_MM, focalLengthPx);
+    }
+
+    document.getElementById('broomSizeInput').addEventListener('change', rebuildPositEstimators);
+    document.getElementById('screenSizeInput').addEventListener('change', rebuildPositEstimators);
+
+    togglePreviewBtn.addEventListener('click', () => {
+      showPreview = !showPreview;
+      previewWrap.classList.toggle('hidden', !showPreview);
+      togglePreviewBtn.textContent = showPreview ? 'Hide Preview' : 'Show Preview';
+    });
+
+    /*************************************************************************
+     * SCREEN WAKE LOCK API
+     *************************************************************************/
+    async function requestWakeLock() {
+      try {
+        if ('wakeLock' in navigator) {
+          wakeLock = await navigator.wakeLock.request('screen');
+          wakeLock.addEventListener('release', () => console.log('Wake Lock released'));
+        }
+      } catch (err) {
+        console.warn('Wake Lock unavailable:', err.message);
+      }
+    }
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && isRunning) requestWakeLock();
+    });
+
+    /*************************************************************************
+     * CAMERA INITIALIZATION & MANUAL FOCUS / EXPOSURE LOCK
+     *************************************************************************/
+    async function initCamera() {
+      const constraintsList = [
+        { video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
+        { video: { facingMode: { ideal: 'environment' }, width: { ideal: 640 }, height: { ideal: 480 } }, audio: false },
+        { video: true, audio: false }
+      ];
+
+      let stream = null;
+      for (const constraints of constraintsList) {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia(constraints);
+          break;
+        } catch (e) {
+          console.warn('Constraint fallback:', constraints, e.message);
+        }
+      }
+      if (!stream) throw new Error('Unable to access rear camera.');
+
+      video.srcObject = stream;
+      await video.play();
+
+      const w = video.videoWidth;
+      const h = video.videoHeight;
+      procCanvas.width = w;
+      procCanvas.height = h;
+      overlayCanvas.width = w;
+      overlayCanvas.height = h;
+      resVal.textContent = `${w}×${h}`;
+
+      // Initialize ArUco detector & dual POSIT 3D pose estimators
+      // Focal length approximation: ~0.85 * image width (~65° smartphone horizontal FOV)
+      focalLengthPx = w * 0.85;
+      detector = new AR.Detector({ dictionaryName: DICTIONARY_NAME });
+      rebuildPositEstimators();
+
+      // Attempt manual focus and exposure locks (graceful fallback for iOS Safari)
+      videoTrack = stream.getVideoTracks()[0];
+      setupCameraControls(videoTrack);
+    }
+
+    async function setupCameraControls(track) {
+      if (!track || typeof track.getCapabilities !== 'function') return;
+      const caps = track.getCapabilities();
+      const advanced = {};
+      let hasManualControls = false;
+
+      if (caps.focusMode && caps.focusMode.includes('manual')) {
+        advanced.focusMode = 'manual';
+        if (caps.focusDistance) {
+          const midFocus = (caps.focusDistance.min + caps.focusDistance.max) * 0.5;
+          advanced.focusDistance = midFocus;
+          const slider = document.getElementById('focusSlider');
+          slider.min = caps.focusDistance.min;
+          slider.max = caps.focusDistance.max;
+          slider.step = caps.focusDistance.step || 0.01;
+          slider.value = midFocus;
+          document.getElementById('focusLabel').textContent = midFocus.toFixed(2);
+          document.getElementById('focusControlWrap').style.display = 'flex';
+          slider.oninput = async () => {
+            const val = parseFloat(slider.value);
+            document.getElementById('focusLabel').textContent = val.toFixed(2);
+            try { await track.applyConstraints({ advanced: [{ focusMode: 'manual', focusDistance: val }] }); } catch (_) {}
+          };
+          hasManualControls = true;
+        }
+      }
+
+      if (caps.exposureMode && caps.exposureMode.includes('manual')) {
+        advanced.exposureMode = 'manual';
+        if (caps.exposureTime) {
+          const fastExp = Math.min(caps.exposureTime.max, Math.max(caps.exposureTime.min, 100));
+          advanced.exposureTime = fastExp;
+          const slider = document.getElementById('exposureSlider');
+          slider.min = caps.exposureTime.min;
+          slider.max = caps.exposureTime.max;
+          slider.step = caps.exposureTime.step || 1;
+          slider.value = fastExp;
+          document.getElementById('exposureLabel').textContent = fastExp;
+          document.getElementById('exposureControlWrap').style.display = 'flex';
+          slider.oninput = async () => {
+            const val = parseFloat(slider.value);
+            document.getElementById('exposureLabel').textContent = val;
+            try { await track.applyConstraints({ advanced: [{ exposureMode: 'manual', exposureTime: val }] }); } catch (_) {}
+          };
+          hasManualControls = true;
+        }
+      }
+
+      if (hasManualControls) {
+        document.getElementById('hwControls').classList.add('visible');
+      }
+      if (Object.keys(advanced).length > 0) {
+        try {
+          await track.applyConstraints({ advanced: [advanced] });
+        } catch (err) {
+          console.warn('Advanced camera constraints ignored by browser:', err.message);
+        }
+      }
+    }
+
+    /*************************************************************************
+     * PEERJS WEBRTC CONNECTION LIFECYCLE (WITH AUTO-RECONNECT)
+     *************************************************************************/
+    function connectToHost() {
+      const hostId = document.getElementById('hostIdInput').value.trim().toUpperCase();
+      if (!hostId) {
+        alert('Please enter the Host Peer ID displayed on master.html.');
+        return;
+      }
+
+      if (peer) {
+        try { peer.destroy(); } catch (_) {}
+      }
+
+      connBadge.textContent = 'Connecting...';
+      connBadge.className = 'badge disconnected';
+
+      peer = new Peer({
+        debug: 1,
+        config: {
+          iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
+        }
+      });
+
+      peer.on('open', () => {
+        openDataChannel(hostId);
+      });
+
+      peer.on('disconnected', () => {
+        connBadge.textContent = 'Reconnecting...';
+        connBadge.className = 'badge disconnected';
+        setTimeout(() => { if (peer && !peer.destroyed) peer.reconnect(); }, 1500);
+      });
+
+      peer.on('error', (err) => {
+        console.error('PeerJS error:', err);
+        connBadge.textContent = `Error: ${err.type}`;
+        connBadge.className = 'badge disconnected';
+        setTimeout(() => { if (isRunning) openDataChannel(hostId); }, 2500);
+      });
+    }
+
+    function openDataChannel(hostId) {
+      if (conn) {
+        try { conn.close(); } catch (_) {}
+      }
+      // Unreliable / unordered DataChannel minimizes latency for real-time 60Hz tracking
+      conn = peer.connect(hostId, { reliable: false, serialization: 'json' });
+
+      conn.on('open', () => {
+        connBadge.textContent = `Connected (${hostId})`;
+        connBadge.className = 'badge connected';
+      });
+
+      conn.on('close', () => {
+        connBadge.textContent = 'Disconnected';
+        connBadge.className = 'badge disconnected';
+        setTimeout(() => { if (isRunning) openDataChannel(hostId); }, 2000);
+      });
+
+      conn.on('error', (err) => {
+        console.warn('DataChannel error:', err);
+      });
+    }
+
+    /*************************************************************************
+     * 3D POSE ESTIMATION & VISION LOOP
+     *************************************************************************/
+    function rotationMatrixToRodrigues(R) {
+      const trace = R[0][0] + R[1][1] + R[2][2];
+      const cosTheta = Math.max(-1, Math.min(1, (trace - 1) * 0.5));
+      const theta = Math.acos(cosTheta);
+      if (theta < 1e-6) return [0, 0, 0];
+      const scale = theta / (2 * Math.sin(theta));
+      return [
+        (R[2][1] - R[1][2]) * scale,
+        (R[0][2] - R[2][0]) * scale,
+        (R[1][0] - R[0][1]) * scale
+      ];
+    }
+
+    let frameCount = 0;
+    let lastFpsTime = performance.now();
+
+    function processFrame() {
+      if (!isRunning) return;
+      requestAnimationFrame(processFrame);
+
+      if (video.readyState < video.HAVE_ENOUGH_DATA) return;
+
+      const w = procCanvas.width;
+      const h = procCanvas.height;
+      procCtx.drawImage(video, 0, 0, w, h);
+      const imageData = procCtx.getImageData(0, 0, w, h);
+
+      // 1. Detect ArUco markers
+      const detected = detector.detect(imageData);
+
+      // 2. Estimate 3D pose (POSIT) using the marker's true physical scale
+      const markerPayloads = [];
+      for (let i = 0; i < detected.length; i++) {
+        const m = detected[i];
+        const centeredCorners = m.corners.map(c => ({
+          x: c.x - w * 0.5,
+          y: h * 0.5 - c.y // Flip Y so +Y is up in POSIT camera space
+        }));
+
+        const estimator = SCREEN_CORNER_IDS.has(m.id) ? positScreen : positBroom;
+        const pose = estimator.pose(centeredCorners);
+        if (pose && pose.bestRotation && pose.bestTranslation) {
+          const R = pose.bestRotation;
+          const t = pose.bestTranslation;
+          markerPayloads.push({
+            id: m.id,
+            corners: m.corners,
+            rvec: rotationMatrixToRodrigues(R),
+            // Convert POSIT translation (+X right, +Y up, +Z forward) to CV (+X right, +Y down, +Z forward)
+            tvec: [t[0], -t[1], t[2]],
+            rotMat: R
+          });
+        }
+      }
+
+      // 3. Stream JSON packet to master.html over WebRTC DataChannel
+      const phoneId = parseInt(document.getElementById('phoneRole').value, 10);
+      if (conn && conn.open) {
+        conn.send({
+          phoneId,
+          timestamp: performance.now(),
+          markers: markerPayloads
+        });
+      }
+
+      // 4. Update telemetry & optional preview overlay
+      frameCount++;
+      const now = performance.now();
+      if (now - lastFpsTime >= 500) {
+        fpsVal.textContent = Math.round((frameCount * 1000) / (now - lastFpsTime));
+        frameCount = 0;
+        lastFpsTime = now;
+        markersVal.textContent = markerPayloads.length
+          ? markerPayloads.map(m => m.id).join(', ')
+          : 'None';
+      }
+
+      if (showPreview) {
+        overlayCtx.drawImage(video, 0, 0, w, h);
+        for (const m of markerPayloads) {
+          const isScreenMarker = SCREEN_CORNER_IDS.has(m.id);
+          overlayCtx.strokeStyle = isScreenMarker ? '#38bdf8' : '#3fb950';
+          overlayCtx.lineWidth = 4;
+          overlayCtx.beginPath();
+          m.corners.forEach((pt, idx) => {
+            if (idx === 0) overlayCtx.moveTo(pt.x, pt.y);
+            else overlayCtx.lineTo(pt.x, pt.y);
+          });
+          overlayCtx.closePath();
+          overlayCtx.stroke();
+
+          overlayCtx.fillStyle = '#f0b429';
+          overlayCtx.font = 'bold 24px sans-serif';
+          overlayCtx.fillText(`#${m.id}`, m.corners[0].x, m.corners[0].y - 8);
+        }
+      }
+    }
+
+    /*************************************************************************
+     * ENTRYPOINT
+     *************************************************************************/
+    startBtn.addEventListener('click', async () => {
+      if (isRunning) return;
+      startBtn.disabled = true;
+      startBtn.textContent = 'Starting...';
+      try {
+        await requestWakeLock();
+        await initCamera();
+        connectToHost();
+        isRunning = true;
+        startBtn.textContent = 'Tracking Active';
+        requestAnimationFrame(processFrame);
+      } catch (err) {
+        alert('Startup error: ' + err.message);
+        startBtn.disabled = false;
+        startBtn.textContent = 'Start Tracking';
+      }
+    });
+  </script>
+</body>
+</html>
